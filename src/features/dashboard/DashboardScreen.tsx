@@ -871,7 +871,7 @@ export function DashboardScreen({
                       instanceActionRunning={instanceActionRunning}
                       blockingAction={blockingAction}
                       onProvisioning={handleResumeProvisioning}
-                      onOpenLaunchLibrary={instance.executionBackend === "docker" ? handlePlayEmbedded : handleOpenLaunchLibrary}
+                      onOpenLaunchLibrary={handleOpenLaunchLibrary}
                       onDisplay={handleDisplay}
                       onReboot={handleReboot}
                       onDestroy={handleDestroy}
