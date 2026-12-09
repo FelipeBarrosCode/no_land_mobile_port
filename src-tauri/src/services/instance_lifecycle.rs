@@ -512,6 +512,26 @@ impl InstanceLifecycleService {
     /// Run backup before pause if shared storage is configured.
     async fn maybe_run_backup_first(context: &AppContext, instance_id: u64) -> AppResult<()> {
         let state = context.state.read().await;
+        #[cfg(target_os = "ios")]
+        if state.provisioned_servers.iter().any(|server| {
+            server.instance_id == instance_id
+                && server.execution_backend
+                    == Some(
+                        noland_network_contracts::runtime_qualification::ExecutionBackend::Docker,
+                    )
+        }) {
+            let configured = state
+                .shared_storage_profiles
+                .iter()
+                .any(|profile| profile.active);
+            drop(state);
+            return if configured {
+                super::shared_storage::docker_upload::backup_before_pause(context, instance_id)
+                    .await
+            } else {
+                Ok(())
+            };
+        }
         let provisioning_completed = state
             .provisioned_servers
             .iter()
@@ -754,6 +774,18 @@ impl InstanceLifecycleService {
         instance_id: u64,
         selected_paths: Vec<String>,
     ) -> AppResult<String> {
+        #[cfg(target_os = "ios")]
+        if super::shared_storage::docker_upload::selected(context, instance_id).await {
+            let _action =
+                Self::begin_action(context, instance_id, "Docker storage transfer").await?;
+            return super::shared_storage::docker_upload::transfer(
+                context,
+                instance_id,
+                &selected_paths,
+                true,
+            )
+            .await;
+        }
         info!(
             instance_id = instance_id,
             selected_count = selected_paths.len(),
@@ -812,6 +844,18 @@ impl InstanceLifecycleService {
         instance_id: u64,
         selected_paths: Vec<String>,
     ) -> AppResult<String> {
+        #[cfg(target_os = "ios")]
+        if super::shared_storage::docker_upload::selected(context, instance_id).await {
+            let _action =
+                Self::begin_action(context, instance_id, "Docker storage transfer").await?;
+            return super::shared_storage::docker_upload::transfer(
+                context,
+                instance_id,
+                &selected_paths,
+                false,
+            )
+            .await;
+        }
         let api_key = {
             let state = context.state.read().await;
             state.credentials.vast_api_key.clone()
@@ -860,6 +904,15 @@ impl InstanceLifecycleService {
         if operation.kind == "seal" {
             SharedStorageManager::request_seal_cancellation(instance_id, &operation.operation_id);
         }
+        #[cfg(target_os = "ios")]
+        if super::shared_storage::docker_upload::selected(context, instance_id).await {
+            return super::shared_storage::docker_upload::cancel(
+                context,
+                instance_id,
+                &operation.operation_id,
+            )
+            .await;
+        }
         let api_key = {
             let state = context.state.read().await;
             state.credentials.vast_api_key.clone()
@@ -895,6 +948,22 @@ impl InstanceLifecycleService {
         selected_paths: Option<&[String]>,
         plan_id: Option<&str>,
     ) -> AppResult<serde_json::Value> {
+        #[cfg(target_os = "ios")]
+        if super::shared_storage::docker_upload::selected(context, instance_id).await {
+            if target != "cloud" {
+                return Err(AppError::InvalidInput(
+                    "Deleting installed Docker applications is not supported".into(),
+                ));
+            }
+            let _action = Self::begin_action(context, instance_id, "Docker cloud deletion").await?;
+            return SharedStorageManager::docker_cloud_deletion(
+                context,
+                instance_id,
+                selected_paths,
+                plan_id,
+            )
+            .await;
+        }
         // Mobile lifecycle calls rely on the agent's transfer-lane admission.
         let api_key = context.state.read().await.credentials.vast_api_key.clone();
         if api_key.trim().is_empty() {

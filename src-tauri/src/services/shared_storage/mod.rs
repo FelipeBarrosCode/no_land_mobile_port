@@ -5,6 +5,8 @@ pub mod browse;
 mod browse_cache;
 pub(crate) mod bucket_access;
 mod deletion;
+#[cfg(target_os = "ios")]
+pub(crate) mod docker_upload;
 pub(crate) mod drive_destination;
 pub(crate) mod faststore;
 mod operation_monitor;
