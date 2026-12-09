@@ -37,6 +37,8 @@ export function InstanceCardActions({
   const [showDestroyConfirm, setShowDestroyConfirm] = useState(false);
   const isRunning = instance.status.toLowerCase().includes("run");
   const actionDisabled = busy || instanceActionRunning;
+  const docker = instance.executionBackend === "docker";
+  const unavailable = docker && !instance.dockerTestEnabled;
   const loadingKey = blockingAction?.key ?? null;
   const transferRunning =
     loadingKey === "instance.storage.export" ||
@@ -53,7 +55,7 @@ export function InstanceCardActions({
       <div className="grid grid-cols-2 gap-2">
         <Button
           className="w-full"
-          disabled={actionDisabled}
+          disabled={actionDisabled || unavailable}
           loading={loadingKey === "provisioning.flow"}
           loadingText={t("instance.launching")}
           onClick={() => onProvisioning(instance.instanceId)}
@@ -65,7 +67,7 @@ export function InstanceCardActions({
         <Button
           variant="secondary"
           className="w-full"
-          disabled={actionDisabled}
+          disabled={actionDisabled || unavailable}
           onClick={() => onOpenLaunchLibrary(instance.instanceId)}
         >
           <SpriteIcon icon="play" />
@@ -77,7 +79,7 @@ export function InstanceCardActions({
         <Button
           variant="ghost"
           className="w-full text-[14px]"
-          disabled={actionDisabled || transferRunning || !isRunning}
+          disabled={actionDisabled || unavailable || transferRunning || !isRunning}
           loading={loadingKey === "instance.storage.export"}
           loadingText={translate("generated.0a6e1f59cb714422")}
           onClick={() => onSaveStorage(instance.instanceId)}
@@ -88,7 +90,7 @@ export function InstanceCardActions({
         <Button
           variant="ghost"
           className="w-full text-[14px]"
-          disabled={actionDisabled || transferRunning || !isRunning}
+          disabled={actionDisabled || unavailable || transferRunning || !isRunning}
           loading={loadingKey === "instance.storage.sync"}
           loadingText={translate("generated.61263112babd588c")}
           onClick={() => onSyncStorage(instance.instanceId)}
@@ -101,7 +103,7 @@ export function InstanceCardActions({
         <Button
           variant="ghost"
           className="w-full text-[14px]"
-          disabled={actionDisabled || !isRunning}
+          disabled={actionDisabled || docker || !isRunning}
           onClick={() => onDisplay(instance.instanceId)}
         >
           {translate("generated.34e108c0896d0158")}
@@ -110,7 +112,7 @@ export function InstanceCardActions({
         <Button
           variant="ghost"
           className="w-full text-[14px]"
-          disabled={actionDisabled}
+          disabled={actionDisabled || docker}
           loading={loadingKey === "instance.services.reboot"}
           loadingText={translate("generated.6a5b9e2c84b8ffe6")}
           onClick={() => onReboot(instance.instanceId)}

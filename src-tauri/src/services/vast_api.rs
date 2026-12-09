@@ -485,8 +485,12 @@ impl VastApiClient {
             .await
             .map_err(|error| map_send_error("DELETE", &url, error))?;
 
+        let status = response.status();
         let body = parse_response(response, "DELETE", &url, started).await?;
-        if body.get("success").and_then(Value::as_bool) != Some(true) {
+        if status != reqwest::StatusCode::NO_CONTENT
+            && !(status == reqwest::StatusCode::OK
+                && body.get("success").and_then(Value::as_bool) == Some(true))
+        {
             return Err(AppError::Api(
                 "Vast did not confirm instance destruction".into(),
             ));

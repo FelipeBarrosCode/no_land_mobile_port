@@ -22,8 +22,15 @@ jobs:
   remote-agents:
     uses: ./.github/workflows/_remote-agents.yml
 
+  docker-artifacts:
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.workflow == 'iOS CI')
+    uses: ./.github/workflows/_docker-artifacts.yml
+
   validate:
-    needs: remote-agents
+    needs: [remote-agents, docker-artifacts]
+    if: >-
+      always() && !cancelled() && needs.remote-agents.result == 'success' &&
+      (needs.docker-artifacts.result == 'success' || needs.docker-artifacts.result == 'skipped')
     runs-on: macos-15
     timeout-minutes: 60
     steps:
@@ -78,3 +85,28 @@ jobs:
         run: npm run check:ios:vpn
       - name: Verify UIKit controller routing and reconnect lifecycle
         run: npm run check:ios:controls
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        if: needs.docker-artifacts.result == 'success'
+        with:
+          name: docker-rental-linux-x86_64
+          path: streaming-images/vast-docker/bundled/linux-x86_64
+      - name: Build unsigned arm64 iOS development app
+        if: needs.docker-artifacts.result == 'success'
+        run: |
+          set -euo pipefail
+          NODE_ENV=development npm run build
+          xcodebuild -project src-tauri/gen/apple/noland-connect.xcodeproj \
+            -scheme noland-connect_iOS -configuration Debug -sdk iphoneos -arch arm64 \
+            -derivedDataPath "$RUNNER_TEMP/noland-ios-debug" \
+            CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO \
+            NOLAND_DOCKER_TEST_BUILD=1 build
+          app=$(find "$RUNNER_TEMP/noland-ios-debug/Build/Products/Debug-iphoneos" \
+            -maxdepth 1 -type d -name '*.app' -print -quit)
+          test -n "$app"
+          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/no-land-ios-arm64-unsigned.zip"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: needs.docker-artifacts.result == 'success'
+        with:
+          name: no-land-ios-arm64-unsigned
+          path: ${{ runner.temp }}/no-land-ios-arm64-unsigned.zip
+          if-no-files-found: error

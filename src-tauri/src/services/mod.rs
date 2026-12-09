@@ -7,6 +7,14 @@ pub mod connection_manager;
 pub mod desktop_password;
 pub mod diagnostics;
 pub mod display_profile;
+#[cfg(target_os = "ios")]
+pub(crate) mod docker_pairing;
+#[cfg(target_os = "ios")]
+pub(crate) mod docker_play;
+#[cfg(target_os = "ios")]
+pub(crate) mod docker_provisioning;
+#[cfg(target_os = "ios")]
+pub(crate) mod docker_stream_transport;
 pub mod feedback;
 pub mod health_check;
 pub mod instance_lifecycle;
@@ -34,11 +42,13 @@ mod package_manager;
 pub mod platform_credentials;
 pub mod post_wireguard_setup;
 mod provisioning;
+pub(crate) mod quicksave_account;
 pub mod reboot_helper;
 pub mod remote_display;
 #[cfg_attr(target_os = "ios", path = "remote_exec_ios.rs")]
 pub mod remote_exec;
 pub mod runtime_manager;
+mod secure_store;
 pub mod shared_storage;
 #[cfg_attr(target_os = "ios", path = "sleep_inhibit_ios.rs")]
 pub mod sleep_inhibit;
