@@ -94,6 +94,7 @@ jobs:
         if: needs.docker-artifacts.result == 'success'
         run: |
           set -euo pipefail
+          NODE_ENV=development npm run build
           xcodebuild -project src-tauri/gen/apple/noland-connect.xcodeproj \
             -scheme noland-connect_iOS -configuration Debug -sdk iphoneos -arch arm64 \
             -derivedDataPath "$RUNNER_TEMP/noland-ios-debug" \
