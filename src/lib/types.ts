@@ -931,6 +931,7 @@ export type StorageProvider =
   | "amazon_s3"
   | "backblaze_b2"
   | "cloudflare_r2"
+  | "fast_store"
   | "wasabi"
   | "digital_ocean_spaces"
   | "generic_s3"
@@ -959,6 +960,7 @@ export interface SharedStorageProfile {
 }
 
 export interface SharedStorageTestResult {
+  profileId?: string;
   authenticated: boolean;
   canList: boolean;
   canWrite: boolean;
@@ -1007,6 +1009,7 @@ export interface ProfileReference {
   bucket?: string | null;
   prefix?: string | null;
   active?: boolean;
+  destinationReady?: boolean;
 }
 
 export interface BackupStatusResponse {

@@ -135,7 +135,6 @@ import type {
   VastWalletSummary,
   ProviderDefinition,
   ProfileReference,
-  SharedStorageProfile,
   SharedStorageTestResult,
   LaunchLibraryResponse,
   LaunchSoftwareJob,
@@ -259,8 +258,8 @@ interface AppStore {
     bucket: string | null,
     prefix: string | null,
     displayName: string,
-  ) => Promise<void>;
-  testStorageConnection: (profileId: string) => Promise<void>;
+  ) => Promise<boolean>;
+  testStorageConnection: (profileId: string, prepareDestination?: boolean) => Promise<void>;
   loadSharedStorageProfiles: () => Promise<void>;
   setActiveStorageProfile: (profileId: string) => Promise<void>;
   disconnectStorageProfile: (profileId: string) => Promise<void>;
@@ -279,6 +278,7 @@ interface AppStore {
   syncInstanceStorage: (
     instanceId: number,
     selectedPaths: string[],
+    persistAnalytics?: boolean,
   ) => Promise<string | null>;
   listSyncableStorageObjects: (
     instanceId: number,
@@ -286,6 +286,7 @@ interface AppStore {
   saveInstanceStorageSelected: (
     instanceId: number,
     selectedPaths: string[],
+    persistAnalytics?: boolean,
   ) => Promise<string | null>;
   cancelSharedStorageOperation: (instanceId: number) => Promise<void>;
   clearBackgroundStorageAction: (operationId: string) => void;
@@ -416,6 +417,10 @@ async function enrichRentedInstancesWithEmbeddedStatus(
     (instances, status) => applyEmbeddedMoonlightStatusToInstances(instances, status),
     rentedInstances,
   );
+}
+
+function visibleStorageProviders<T extends { provider?: string | null }>(entries: T[]): T[] {
+  return import.meta.env.DEV ? entries : entries.filter(entry => entry.provider !== "fast_store");
 }
 
 function mapError(error: unknown): string {
@@ -1153,7 +1158,7 @@ export const useAppStore = create<AppStore>((set, get) => {
           },
           logs,
           rentedInstances,
-          sharedStorageProfiles: appState.sharedStorageProfiles ?? [],
+          sharedStorageProfiles: visibleStorageProviders(appState.sharedStorageProfiles ?? []),
           vastWalletSummary,
           systemHealth,
           cloudflareTurnSettings,
@@ -1928,7 +1933,7 @@ export const useAppStore = create<AppStore>((set, get) => {
     loadStorageProviders: async () => {
       try {
         const providers = await listStorageProviders();
-        set({ storageProviders: providers });
+        set({ storageProviders: visibleStorageProviders(providers) });
       } catch (error) {
         set({ error: mapError(error) });
       }
@@ -1941,7 +1946,7 @@ export const useAppStore = create<AppStore>((set, get) => {
       prefix,
       displayName,
     ) => {
-      await runBusyTask(
+      return await runBusyTask(
         {
           key: "storage.connect",
           label: translate("generated.2c7ddc59b61759fd"),
@@ -1949,7 +1954,7 @@ export const useAppStore = create<AppStore>((set, get) => {
         },
         async () => {
           const credentialsJson = JSON.stringify(credentials);
-          const profile = await saveStaticProviderCredentials(
+          await saveStaticProviderCredentials(
             provider,
             credentialsJson,
             bucket,
@@ -1957,21 +1962,23 @@ export const useAppStore = create<AppStore>((set, get) => {
             displayName,
           );
           await get().loadSharedStorageProfiles();
-          return profile;
+          return true;
         },
-        null as unknown as SharedStorageProfile,
+        false,
       );
     },
 
-    testStorageConnection: async (profileId) => {
+    testStorageConnection: async (profileId, prepareDestination = false) => {
+      set({ sharedStorageTestResult: null });
       await runBusyTask(
         {
           key: "storage.test",
           label: translate("generated.04dfed9c1dcdcb4a"),
         },
         async () => {
-          const result = await testSharedStorageConnection(profileId);
-          set({ sharedStorageTestResult: result });
+          const result = await testSharedStorageConnection(profileId, prepareDestination);
+          set({ sharedStorageTestResult: { ...result, profileId } });
+          await get().loadSharedStorageProfiles();
           return result;
         },
         null as unknown as SharedStorageTestResult,
@@ -1981,7 +1988,7 @@ export const useAppStore = create<AppStore>((set, get) => {
     loadSharedStorageProfiles: async () => {
       try {
         const profiles = await getSharedStorageProfiles();
-        set({ sharedStorageProfiles: profiles });
+        set({ sharedStorageProfiles: visibleStorageProviders(profiles) });
       } catch (error) {
         set({ error: mapError(error) });
       }
@@ -2130,7 +2137,7 @@ export const useAppStore = create<AppStore>((set, get) => {
       }
     },
 
-    syncInstanceStorage: async (instanceId, selectedPaths) => {
+    syncInstanceStorage: async (instanceId, selectedPaths, persistAnalytics = false) => {
       return await runInstanceTask(
         {
           key: "instance.storage.sync",
@@ -2152,6 +2159,7 @@ export const useAppStore = create<AppStore>((set, get) => {
           const message = await syncInstanceFromSharedStorageSelected(
             instanceId,
             selectedPaths,
+            persistAnalytics,
           );
           console.info("[shared-storage] sync complete", {
             instanceId,
@@ -2188,6 +2196,7 @@ export const useAppStore = create<AppStore>((set, get) => {
     saveInstanceStorageSelected: async (
       instanceId,
       selectedPaths,
+      persistAnalytics = false,
     ) => {
       return await runInstanceTask(
         {
@@ -2202,6 +2211,7 @@ export const useAppStore = create<AppStore>((set, get) => {
           const result = await saveInstanceToSharedStorageSelected(
             instanceId,
             selectedPaths,
+            persistAnalytics,
           );
           if (get().blockingAction?.stage !== "MONITORING_PAUSED") {
             await notifyStorageCompletion(translate("generated.57893731ab390a3d"));

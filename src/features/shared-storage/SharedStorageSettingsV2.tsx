@@ -1,14 +1,19 @@
+import { ask } from "@tauri-apps/plugin-dialog";
 import { translate, translateSource } from "../../lib/i18n";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "../../components/ui/Button";
 import { Card } from "../../components/ui/Card";
 import { InputField } from "../../components/ui/InputField";
+import { AIPromptHelper } from "../../components/ui/AIPromptHelper";
+import { checkSharedStorageBucketAccess } from "../../lib/backend";
 import { useAppStore } from "../../store/appStore";
 import type {
   ProviderDefinition,
   SharedStorageTestResult,
   ProfileReference,
 } from "../../lib/types";
+import { Dropdown, DropdownOption } from "../../components/ui/Dropdown";
+import { QuickSaveAccountCard } from "./QuickSaveAccountCard";
 
 interface Props {
   busy: boolean;
@@ -22,8 +27,8 @@ interface Props {
     bucket: string | null,
     prefix: string | null,
     displayName: string,
-  ) => Promise<void>;
-  onTestConnection: (profileId: string) => Promise<void>;
+  ) => Promise<boolean>;
+  onTestConnection: (profileId: string, prepareDestination?: boolean) => Promise<void>;
   onSetActiveProfile: (profileId: string) => Promise<void>;
   onDisconnect: (profileId: string) => Promise<void>;
   onLoadProviders: () => Promise<void>;
@@ -32,12 +37,6 @@ interface Props {
   onCompleteOauthFlow: (sessionId: string) => Promise<void>;
   onCancelOauthFlow: (sessionId: string) => Promise<void>;
 }
-
-const CATEGORY_LABELS: Record<string, string> = {
-  "object-storage": "storage.category.object",
-  "cloud-drives": "storage.category.drives",
-  "enterprise-and-self-hosted": "storage.category.enterprise",
-};
 
 export function SharedStorageSettingsV2({
   busy,
@@ -59,6 +58,7 @@ export function SharedStorageSettingsV2({
   const [showProviderPicker, setShowProviderPicker] = useState(false);
   const [formValues, setFormValues] = useState<Record<string, string>>({});
   const [displayName, setDisplayName] = useState("");
+  const [bucketAccess, setBucketAccess] = useState<{ key: string; error: string | null } | null>(null);
 
   // Track the end of an OAuth session so completing authorization can land on
   // the connected-provider card instead of bouncing back to the initial form.
@@ -100,40 +100,84 @@ export function SharedStorageSettingsV2({
   }, [oauthJustCompleted, profiles]);
 
   const connectedProfile = profiles.find((profile) => profile.active) ?? profiles[0] ?? null;
+  const destinationReady = connectedProfile?.destinationReady === true;
+  const profileTestResult = testResult?.profileId === connectedProfile?.id ? testResult : null;
+  const driveVerification = useRef<string | null>(null);
+  const driveVerificationKey = connectedProfile?.provider === "google_drive"
+    ? JSON.stringify([connectedProfile.id, connectedProfile.prefix]) : null;
+  useEffect(() => {
+    if (busy || !connectedProfile || !driveVerificationKey ||
+        driveVerification.current === driveVerificationKey) return;
+    driveVerification.current = driveVerificationKey;
+    void onTestConnection(connectedProfile.id, false);
+  }, [busy, connectedProfile, driveVerificationKey, onTestConnection]);
   const selectedProviderFields = selectedProvider?.fields ?? [];
-  const staticCredentialFields = selectedProviderFields;
+  const destinationField = selectedProviderFields.find(
+    (field) => ["bucket", "space_name", "container"].includes(field.key),
+  );
+  const missingFields = selectedProviderFields.filter((field) => field.required && !formValues[field.key]?.trim());
+  const destinationName = destinationField ? (formValues[destinationField.key]?.trim() ?? "") : "";
+  let destinationError: string | undefined;
+  if (destinationName && ([".", ".."].includes(destinationName) || /[\s\p{Cc}/\\:]/u.test(destinationName))) {
+    destinationError = "Enter a destination name without spaces, slashes, or a URL.";
+  } else if (destinationName && selectedProvider?.provider === "backblaze_b2" && (
+    !/^[a-z0-9.-]{6,63}$/i.test(destinationName) || /^b2-|^\.|\.$|\.\./i.test(destinationName)
+    || /^\d+(\.\d+){3}$/.test(destinationName)
+  )) {
+    destinationError = "Enter a valid Backblaze bucket name: 6–63 letters, digits, hyphens, or periods.";
+  }
+  const prefix = formValues.prefix?.trim().replace(/^\/+|\/+$/g, "") ?? "";
+  const prefixError = destinationField && prefix && (
+    /[\\\p{Cc}]/u.test(prefix) || prefix.split("/").some((part) => ["", ".", ".."].includes(part))
+  ) ? "Use a prefix without empty segments, dot segments, or backslashes." : undefined;
+  const canConnect = !busy && displayName.trim().length >= 2 && missingFields.length === 0
+    && !destinationError && !prefixError;
+  const showFallbackPrefix = !selectedProviderFields.some(
+    (field) => ["prefix", "folder", "remote_path"].includes(field.key),
+  );
   const oauthProviderFields = selectedProviderFields.filter(
     (field) => !["client_id", "client_secret"].includes(field.key),
   );
-  const requiredFieldsPresent = selectedProviderFields
-    .filter((field) => field.required)
-    .every((field) => (formValues[field.key] || "").trim().length > 0);
-  const sftpAuthenticationPresent = selectedProvider?.provider !== "sftp"
-    || [formValues["password"], formValues["private_key"]]
-      .some((value) => (value || "").trim().length > 0);
 
-  const categorizedProviders = providers.reduce<Record<string, ProviderDefinition[]>>(
-    (acc, p) => {
-      const cat = p.category || "object-storage";
-      if (!acc[cat]) acc[cat] = [];
-      acc[cat].push(p);
-      return acc;
-    },
-    {},
-  );
+  const bucketProfileId = !selectedProvider && connectedProfile?.bucket ? connectedProfile.id : null;
+  const bucketAccessKey = bucketProfileId && JSON.stringify([
+    bucketProfileId, connectedProfile?.provider, connectedProfile?.bucket, connectedProfile?.prefix,
+  ]);
+  const currentBucketAccess = bucketAccess?.key === bucketAccessKey ? bucketAccess : null;
+
+  useEffect(() => {
+    if (!bucketProfileId || !bucketAccessKey) return;
+    setBucketAccess(null);
+    let stale = false;
+    const timer = setTimeout(() => {
+      void checkSharedStorageBucketAccess(bucketProfileId).then(
+        (error) => { if (!stale) setBucketAccess({ key: bucketAccessKey, error }); },
+        () => {
+          if (!stale) {
+            setBucketAccess({ key: bucketAccessKey, error: "Automatic bucket access checking is unavailable in this app session." });
+          }
+        },
+      );
+    }, 0);
+    return () => {
+      stale = true;
+      clearTimeout(timer);
+    };
+  }, [bucketProfileId, bucketAccessKey]);
+
+  const PROVIDER_PROMPT_MAP: Record<string, string> = {};
 
   function handleProviderSelect(provider: ProviderDefinition) {
     setSelectedProvider(provider);
-    setFormValues(Object.fromEntries(provider.fields.flatMap((field) => {
-      if (typeof field.fieldType === "object" && field.fieldType !== null && "options" in field.fieldType) {
-        const firstValue = field.fieldType.options[0]?.value;
-        return firstValue ? [[field.key, firstValue]] : [];
+    const defaults: Record<string, string> = {};
+    if (!provider.isOauth) {
+      for (const { key, fieldType } of provider.fields) {
+        if (typeof fieldType === "object" && fieldType !== null && fieldType.options[0]) {
+          defaults[key] = fieldType.options[0].value;
+        }
       }
-      if (field.fieldType === "toggle") {
-        return [[field.key, "false"]];
-      }
-      return [];
-    })));
+    }
+    setFormValues(defaults);
     setDisplayName(provider.label);
     setShowProviderPicker(false);
   }
@@ -143,22 +187,46 @@ export function SharedStorageSettingsV2({
   }
 
   async function handleConnect() {
-    if (!selectedProvider) return;
-    const effectiveBucket = (
-      formValues["bucket"] || formValues["space_name"] || formValues["container"] || ""
-    ).trim() || null;
-    const effectivePrefix = (
-      formValues["prefix"] || formValues["folder"] || formValues["remote_path"] || ""
-    ).trim() || null;
-    await onConnectProvider(
+    if (!selectedProvider || !canConnect) return;
+    const fields = { ...formValues };
+    const effectiveBucket = destinationName || null;
+    const effectivePrefix = fields.prefix?.trim() || null;
+    if (destinationField && effectiveBucket) fields[destinationField.key] = effectiveBucket;
+    if (effectivePrefix) fields.prefix = effectivePrefix;
+    const saved = await onConnectProvider(
       selectedProvider.provider,
-      formValues,
+      fields,
       effectiveBucket,
       effectivePrefix,
-      displayName,
+      displayName.trim(),
     );
-    setSelectedProvider(null);
-    setFormValues({});
+    if (saved) {
+      setSelectedProvider(null);
+      setFormValues({});
+    }
+  }
+
+  async function handleDestinationAction(profile: ProfileReference) {
+    try {
+      if (profile.provider === "google_drive") {
+        await onTestConnection(profile.id, !profile.destinationReady);
+        return;
+      }
+      const target = [profile.bucket, profile.prefix].filter(Boolean).join("/");
+      const action = profile.destinationReady
+        ? translateSource("Verify backup access again")
+        : translateSource("Create or verify storage destination");
+      const message = profile.destinationReady
+        ? translateSource("No Land will send the saved credential to the selected instance to upload, verify, and remove one disposable test file. Provider charges may apply. Continue?")
+        : translateSource("No Land will send the saved credential to the selected instance. If the destination is missing and the credential allows creation, it will create it. It will upload, verify, and remove one disposable test file. Provider charges may apply. Continue?");
+      const approved = await ask(
+        [profile.displayName, target, message].filter(Boolean).join("\n\n"),
+        { title: action, kind: "warning" },
+      );
+      if (approved) await onTestConnection(profile.id, !profile.destinationReady);
+    } catch {
+      // A failed or dismissed native confirmation grants no creation request.
+    }
   }
 
   return (
@@ -168,8 +236,23 @@ export function SharedStorageSettingsV2({
         <Card className="p-6">
           <div className="flex items-center gap-2 mb-4">
             <h3 className="text-lg font-display text-neon-cyan">
-              {translate("generated.0e9614b59ef4c78b")}
+              {translate("generated.2ec3eb563477a32a")}
             </h3>
+            <AIPromptHelper
+              topic={translate("generated.fb3a504381de3b14")}
+              promptText={`# Cloud Storage
+
+Noland Cloud Storage keeps your games, applications, saves, settings, and mods available across your Noland instances.
+
+## Choosing a provider
+
+- **Object Storage** (B2, S3, R2): Best for frequent backups. Pay per GB stored.
+- **Cloud Drives** (Google Drive, OneDrive, Dropbox): Convenient if you already have an account.
+- **Enterprise / Self-hosted** (Azure, GCS, SFTP, WebDAV): For advanced setups.
+
+All data is encrypted before upload and can only be decrypted with your repository key.`}
+              variant="icon"
+            />
           </div>
           <p className="text-sm text-gray-400 mb-6">
             {translate("generated.1d70042e1ff9b60f")}
@@ -178,16 +261,57 @@ export function SharedStorageSettingsV2({
             {translate("generated.567127c5b616cc02")}
           </p>
           <Button variant="primary" onClick={() => setShowProviderPicker(true)} disabled={busy}>
-            {translate("generated.320c8881eac2ca36")}
+            {translateSource("Add provider")}
           </Button>
         </Card>
       )}
 
-      {/* Connected state */}
-      {connectedProfile && !selectedProvider && (
+      {profiles.length > 1 && (
+        <Card className="p-6">
+          <div className="mb-4 flex items-center justify-between gap-3">
+            <h3 className="text-lg font-display text-neon-cyan">{translateSource("Connected providers")}</h3>
+            <Button variant="primary" onClick={() => setShowProviderPicker(true)} disabled={busy || selectedProvider !== null}>
+              {translateSource("Add provider")}
+            </Button>
+          </div>
+          <p className="mb-4 text-sm text-gray-400">
+            {translateSource("Choose an upload destination or download source for each transfer. Adding a provider keeps your existing connections.")}
+          </p>
+          <div className="grid gap-3 sm:grid-cols-2">
+            {profiles.map(profile => (
+              <div key={profile.id} className="rounded border border-[#3f476c] bg-[#0b0f23]/60 p-4">
+                <p className="text-sm font-medium text-gray-100">{profile.displayName}</p>
+                <p className="text-xs text-gray-400">{profile.providerLabel}</p>
+                <p className="mt-2 break-all text-xs text-gray-400">{[profile.bucket, profile.prefix].filter(Boolean).join("/")}</p>
+                <p className={profile.destinationReady ? "mt-2 text-xs text-green-400" : "mt-2 text-xs text-amber-300"}>
+                  {profile.destinationReady ? translateSource("Destination verified") : translateSource("Destination setup required")}
+                </p>
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <Button variant="secondary" onClick={() => handleDestinationAction(profile)} disabled={busy || selectedProvider !== null}>
+                    {profile.destinationReady ? translateSource("Verify backup access again") : translateSource("Create or verify storage destination")}
+                  </Button>
+                  {profile.active ? (
+                    <span className="text-xs uppercase tracking-wide text-neon-lime">{translateSource("Default provider")}</span>
+                  ) : (
+                    <Button variant="secondary" onClick={() => onSetActiveProfile(profile.id)} disabled={busy || selectedProvider !== null}>
+                      {translateSource("Set as default")}
+                    </Button>
+                  )}
+                  <Button variant="ghost" className="text-red-400" onClick={() => onDisconnect(profile.id)} disabled={busy || selectedProvider !== null}>
+                    {translate("generated.acfc5be785a9bb3d")}
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
+
+      {/* Default provider details */}
+      {profiles.length === 1 && connectedProfile && !selectedProvider && (
         <Card className="p-6">
           <h3 className="text-lg font-display text-neon-cyan mb-4">
-            {translate("generated.0e9614b59ef4c78b")}
+            {translateSource("Default provider details")}
           </h3>
           <div className="space-y-3 mb-6">
             <div className="flex items-center justify-between">
@@ -196,7 +320,9 @@ export function SharedStorageSettingsV2({
             </div>
             <div className="flex items-center justify-between">
               <span className="text-sm text-gray-400">{translate("generated.920e413c7d411b61")}</span>
-              <span className="text-sm text-green-400">{translate("generated.22965568d22a14ee")}</span>
+              <span className={destinationReady ? "text-sm text-green-400" : "text-sm text-amber-300"}>
+                {destinationReady ? translateSource("Destination verified") : translateSource("Destination setup required")}
+              </span>
             </div>
             <div className="flex items-center justify-between">
               <span className="text-sm text-gray-400">{translate("generated.13d6ff07b8a5d792")}</span>
@@ -212,92 +338,61 @@ export function SharedStorageSettingsV2({
             </div>
           </div>
 
-          {profiles.length > 1 && (
-            <div className="mb-6 rounded border border-[#3f476c] bg-[#0b0f23]/60 p-3">
-              <p className="text-sm text-gray-200">{translate("generated.17ee1bb8b8821502")}</p>
-              <div className="mt-3 space-y-2">
-                {profiles.map((profile) => (
-                  <div
-                    key={profile.id}
-                    className="flex items-center justify-between gap-3 rounded border border-[#3f476c] px-3 py-2"
-                  >
-                    <div>
-                      <p className="text-sm text-gray-100">{profile.displayName}</p>
-                      <p className="text-xs text-gray-500">{profile.providerLabel}</p>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      {profile.active ? (
-                        <span className="text-xs uppercase tracking-wide text-neon-lime">{translate("generated.92340695899bd2d8")}</span>
-                      ) : (
-                        <Button
-                          variant="secondary"
-                          onClick={() => onSetActiveProfile(profile.id)}
-                          disabled={busy}
-                        >
-                          {translate("generated.edec3be72b3ed02b")}
-                        </Button>
-                      )}
-                      <Button
-                        variant="ghost"
-                        className="text-red-400"
-                        onClick={() => onDisconnect(profile.id)}
-                        disabled={busy}
-                      >
-                        {translate("generated.acfc5be785a9bb3d")}
-                      </Button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
+          {bucketProfileId && (
+            <p role="status" className="mb-4 rounded border border-[#3f476c] bg-[#0b0f23]/60 p-3 text-sm text-gray-200">
+              {!currentBucketAccess
+                ? translateSource("Checking list access from this computer…")
+                : currentBucketAccess.error
+                  ? translateSource(currentBucketAccess.error)
+                  : translateSource("List access confirmed from this computer. This does not verify backup access from an instance.")}
+            </p>
           )}
 
-          {testResult && (
+          {profileTestResult && (
             <div className={`mb-4 p-3 rounded border text-sm ${
-              testResult.error
+              profileTestResult.error
                 ? "bg-red-900/30 border-red-500/50 text-red-300"
                 : "bg-green-900/30 border-green-500/50 text-green-300"
             }`}>
-              {testResult.error || "Connection test passed successfully"}
-              {testResult.latencyMs != null && (
+              {profileTestResult.error || translateSource("Destination checks passed")}
+              {profileTestResult.latencyMs != null && (
                 <span className="ml-2 text-gray-400">
-                  ({testResult.latencyMs}{translate("generated.abe01774f0229206")}
+                  ({profileTestResult.latencyMs}{translate("generated.abe01774f0229206")}
                 </span>
               )}
             </div>
           )}
 
           <div className="mb-4 rounded border border-[#3f476c] bg-[#0b0f23]/60 p-3">
-            <p className="text-sm text-gray-200">{translate("generated.31cc6e316ec6b651")}</p>
+            <p className="text-sm text-gray-200">{translate("generated.9e83165e2700b8bc")}</p>
             <p className="mt-1 text-xs text-gray-500">
               {translate("generated.eba933bf191e8079")}
             </p>
           </div>
 
+          {!destinationReady && <p className="mb-3 text-sm text-gray-300">
+            {translateSource("Create or verify the destination before starting a backup. Google Drive verification checks the configured folder and repository subfolders directly.")}
+          </p>}
           <div className="flex gap-2 flex-wrap">
+            <Button variant="primary" onClick={() => setShowProviderPicker(true)} disabled={busy}>
+              {translateSource("Add provider")}
+            </Button>
+            {!connectedProfile.active && (
+              <Button variant="secondary" onClick={() => onSetActiveProfile(connectedProfile.id)} disabled={busy}>
+                {translateSource("Set as default")}
+              </Button>
+            )}
+            <Button variant="ghost" className="text-red-400" onClick={() => onDisconnect(connectedProfile.id)} disabled={busy}>
+              {translate("generated.acfc5be785a9bb3d")}
+            </Button>
             <Button
               variant="secondary"
-              onClick={() => onTestConnection(connectedProfile.id)}
+              onClick={() => handleDestinationAction(connectedProfile)}
               disabled={busy}
               loading={busy}
               loadingText={translate("generated.6c02a28421f8ad91")}
             >
-              {translate("generated.c02977b07ec93816")}
-            </Button>
-            <Button
-              variant="ghost"
-              onClick={() => setShowProviderPicker(true)}
-              disabled={busy}
-            >
-              {translate("generated.70fed393a3cc3aef")}
-            </Button>
-            <Button
-              variant="ghost"
-              className="text-red-400"
-              onClick={() => onDisconnect(connectedProfile.id)}
-              disabled={busy}
-            >
-              {translate("generated.acfc5be785a9bb3d")}
+              {destinationReady ? translateSource("Verify backup access again") : translateSource("Create or verify storage destination")}
             </Button>
           </div>
         </Card>
@@ -307,54 +402,51 @@ export function SharedStorageSettingsV2({
       {showProviderPicker && (
         <Card className="p-6">
           <div className="flex items-center justify-between mb-4">
-            <h3 className="text-lg font-display text-neon-cyan">{translate("generated.c2f590058ef5d597")}</h3>
+            <h3 className="text-lg font-display text-neon-cyan">{translateSource("Add provider")}</h3>
             <Button variant="ghost" onClick={() => setShowProviderPicker(false)}>
               {translate("generated.76900f1bfd16c8d4")}
             </Button>
           </div>
-          <div className="space-y-6">
-            {Object.entries(categorizedProviders).map(([category, catProviders]) => (
-              <div key={category}>
-                <h4 className="text-xs font-display uppercase tracking-wider text-gray-500 mb-2">
-                  {CATEGORY_LABELS[category] ? translate(CATEGORY_LABELS[category]) : category}
-                </h4>
-                <div className="grid gap-2 sm:grid-cols-2">
-                  {catProviders.map((provider) => (
-                    <button
-                      key={provider.provider}
-                      className="group relative border border-[#3f476c] bg-[#0b0f23] p-3 pr-10 text-left text-sm transition hover:border-neon-cyan hover:bg-[#121731]"
-                      onClick={() => handleProviderSelect(provider)}
-                    >
-                      {provider.provider === "google_drive" && (
-                        <span
-                          className="absolute right-2 top-2 text-lg leading-none text-amber-300"
-                          title={translate("generated.53aa318cddeb0e19")}
-                        >
-                          <span aria-hidden="true">★</span>
-                          <span className="sr-only">{translate("generated.53aa318cddeb0e19")}</span>
-                        </span>
-                      )}
-                      <div className="flex items-center justify-between gap-2">
-                        <p className="text-gray-200 font-medium">{translateSource(provider.label)}</p>
-                      </div>
-                      <p className="text-xs text-gray-500 mt-1">{translateSource(provider.description)}</p>
-                    </button>
-                  ))}
-                </div>
-              </div>
+          <Dropdown
+            value=""
+            aria-label={translateSource("Storage provider")}
+            disabled={busy}
+            onValueChange={value => {
+              const provider = providers.find(item => item.provider === value);
+              if (provider) handleProviderSelect(provider);
+            }}
+          >
+            <DropdownOption value="" disabled>{translateSource("Choose a provider")}</DropdownOption>
+            {providers.map(provider => (
+              <DropdownOption key={provider.provider} value={provider.provider}>
+                {translateSource(provider.label)}
+              </DropdownOption>
             ))}
-          </div>
+          </Dropdown>
         </Card>
       )}
 
       {/* Provider form - static credentials */}
-      {selectedProvider && !selectedProvider.isOauth && (
+      {import.meta.env.DEV && selectedProvider?.provider === "fast_store" && (
+        <QuickSaveAccountCard
+          onConnected={() => setSelectedProvider(null)}
+          onCancel={() => setSelectedProvider(null)}
+        />
+      )}
+      {selectedProvider && selectedProvider.provider !== "fast_store" && !selectedProvider.isOauth && (
         <Card className="p-6">
           <div className="flex items-center justify-between mb-4">
             <div className="flex items-center gap-2">
               <h3 className="text-lg font-display text-neon-cyan">
                 {translate("generated.6defafa2caa65304")} {selectedProvider.label}
               </h3>
+              {PROVIDER_PROMPT_MAP[selectedProvider.provider] && (
+                <AIPromptHelper
+                  topic={translate("storage.provider.setup.topic", { provider: selectedProvider.label })}
+                  promptText={PROVIDER_PROMPT_MAP[selectedProvider.provider]}
+                  variant="icon"
+                />
+              )}
             </div>
             <Button variant="ghost" onClick={() => setSelectedProvider(null)}>
               {translate("generated.9f73d5ebe9024c6b")}
@@ -369,7 +461,7 @@ export function SharedStorageSettingsV2({
               placeholder={translate("generated.7bad6ea57de19d52")}
             />
 
-            {staticCredentialFields.map((field) => {
+            {selectedProviderFields.map((field) => {
               if (field.key === "private_key") {
                 return (
                   <label key={field.key} className="flex flex-col gap-2 text-base">
@@ -393,19 +485,17 @@ export function SharedStorageSettingsV2({
                 return (
                   <label key={field.key} className="flex flex-col gap-2 text-base">
                     <span className="font-display text-[10px] uppercase tracking-[0.14em] text-[#9ad9ff]">{translateSource(field.label)}</span>
-                    <select
-                      className="border border-[#3f476c] bg-[#0b0f23] px-3 py-2 text-[1.1rem] text-[#dff8ff] outline-none shadow-[inset_0_0_0_2px_#121731] focus:border-neon-cyan"
+                    <Dropdown
                       value={formValues[field.key] || field.fieldType.options[0]?.value || ""}
-                      onChange={(e) => handleFieldChange(field.key, e.currentTarget.value)}
+                      onValueChange={(nextValue) => handleFieldChange(field.key, nextValue)}
                       disabled={busy}
-                      required={field.required}
                     >
                       {field.fieldType.options.map((option) => (
-                        <option key={option.value} value={option.value}>
+                        <DropdownOption key={option.value} value={option.value}>
                           {translateSource(option.label)}
-                        </option>
+                        </DropdownOption>
                       ))}
-                    </select>
+                    </Dropdown>
                   </label>
                 );
               }
@@ -422,47 +512,47 @@ export function SharedStorageSettingsV2({
                   </label>
                 );
               }
-              if (field.key === "private_key") {
-                return (
-                  <label key={field.key} className="flex flex-col gap-2 text-base">
-                    <span className="font-display text-[10px] uppercase tracking-[0.14em] text-[#9ad9ff]">
-                      {translateSource(field.label)}
-                    </span>
-                    <textarea
-                      className="min-h-36 border border-[#3f476c] bg-[#0b0f23] px-3 py-2 font-mono text-sm text-[#dff8ff] outline-none focus:border-neon-cyan"
-                      value={formValues[field.key] || ""}
-                      onChange={(event) => handleFieldChange(field.key, event.currentTarget.value)}
-                      placeholder={field.placeholder ? translateSource(field.placeholder) : ""}
-                      disabled={busy}
-                    />
-                    {field.helpText && (
-                      <span className="text-xs text-gray-400">{translateSource(field.helpText)}</span>
-                    )}
-                  </label>
-                );
-              }
               return (
-                <div key={field.key}>
-                  <InputField
-                    label={translateSource(field.label)}
-                    value={formValues[field.key] || ""}
-                    onChange={(e) => handleFieldChange(field.key, e.currentTarget.value)}
-                    placeholder={field.placeholder ? translateSource(field.placeholder) : ""}
-                    type={typeof field.fieldType === "string" && field.fieldType === "password" ? "password" : "text"}
-                    disabled={busy}
-                    required={field.required}
-                  />
-                  {field.helpText && (
-                    <p className="mt-1 text-xs text-gray-400">{translateSource(field.helpText)}</p>
-                  )}
-                </div>
+                <InputField
+                  key={field.key}
+                  label={translateSource(field.label)}
+                  value={formValues[field.key] || ""}
+                  onChange={(e) => handleFieldChange(field.key, e.currentTarget.value)}
+                  placeholder={field.placeholder ? translateSource(field.placeholder) : ""}
+                  type={typeof field.fieldType === "string" && field.fieldType === "password" ? "password" : "text"}
+                  required={field.required}
+                  error={field.key === destinationField?.key ? destinationError : field.key === "prefix" ? prefixError : undefined}
+                  disabled={busy}
+                />
               );
             })}
 
+            {showFallbackPrefix && (
+              <InputField
+                label={translate("generated.9eb94e768d3f763e")}
+                value={formValues.prefix || ""}
+                onChange={(e) => handleFieldChange("prefix", e.currentTarget.value)}
+                placeholder={translate("generated.d00182a96d461ba3")}
+                error={prefixError}
+                disabled={busy}
+              />
+            )}
+
+            {missingFields.length > 0 && (
+              <p className="text-sm text-gray-400">
+                {translateSource("Required fields:")} {missingFields.map((field) => translateSource(field.label)).join(", ")}
+              </p>
+            )}
+            {destinationField && (
+              <p className="text-sm text-gray-400">
+                {translateSource("After you connect, No Land checks list access from this computer without writing to storage.")}
+              </p>
+            )}
+            {storeError && <p role="alert" className="text-sm text-red-300">{storeError}</p>}
             <Button
               variant="primary"
               onClick={handleConnect}
-              disabled={busy || displayName.trim().length < 2 || !requiredFieldsPresent || !sftpAuthenticationPresent}
+              disabled={!canConnect}
               loading={busy}
               loadingText={translate("generated.5f04ae9ed6a865bb")}
             >
@@ -480,6 +570,13 @@ export function SharedStorageSettingsV2({
               <h3 className="text-lg font-display text-neon-cyan">
                 {translate("generated.b6741b4ccf6d675a")} {selectedProvider.label}
               </h3>
+              {PROVIDER_PROMPT_MAP[selectedProvider.provider] && (
+                <AIPromptHelper
+                  topic={translate("storage.provider.setup.topic", { provider: selectedProvider.label })}
+                  promptText={PROVIDER_PROMPT_MAP[selectedProvider.provider]}
+                  variant="icon"
+                />
+              )}
             </div>
             <Button variant="ghost" onClick={() => setSelectedProvider(null)}>
               {translate("generated.9f73d5ebe9024c6b")}
@@ -487,7 +584,7 @@ export function SharedStorageSettingsV2({
           </div>
 
           <p className="text-sm text-gray-400 mb-4">
-            {selectedProvider.label} {translateSource("requires credentials from your own OAuth application.")}
+            {selectedProvider.label} {translate("generated.1bb25cdb464ff46a")}
           </p>
 
           {!oauthSessionId && (
@@ -516,19 +613,17 @@ export function SharedStorageSettingsV2({
                   return (
                     <label key={field.key} className="flex flex-col gap-2 text-base">
                       <span className="font-display text-[10px] uppercase tracking-[0.14em] text-[#9ad9ff]">{translateSource(field.label)}</span>
-                      <select
-                        className="border border-[#3f476c] bg-[#0b0f23] px-3 py-2 text-[1.1rem] text-[#dff8ff] outline-none shadow-[inset_0_0_0_2px_#121731] focus:border-neon-cyan"
+                      <Dropdown
                         value={formValues[field.key] || field.fieldType.options[0]?.value || ""}
-                        onChange={(e) => handleFieldChange(field.key, e.currentTarget.value)}
+                        onValueChange={(nextValue) => handleFieldChange(field.key, nextValue)}
                         disabled={busy}
-                        required={field.required}
                       >
                         {field.fieldType.options.map((option) => (
-                          <option key={option.value} value={option.value}>
+                          <DropdownOption key={option.value} value={option.value}>
                             {translateSource(option.label)}
-                          </option>
+                          </DropdownOption>
                         ))}
-                      </select>
+                      </Dropdown>
                       {field.helpText && <span className="text-xs text-gray-400">{translateSource(field.helpText)}</span>}
                     </label>
                   );
@@ -542,7 +637,6 @@ export function SharedStorageSettingsV2({
                     placeholder={field.placeholder ? translateSource(field.placeholder) : ""}
                     type={typeof field.fieldType === "string" && field.fieldType === "password" ? "password" : "text"}
                     disabled={busy}
-                    required={field.required}
                   />
                 );
               })}

@@ -1445,5 +1445,8 @@
   "feedback.46d288656ec2cc9b": "Maximum Vast %",
   "feedback.f15c516a4cd66277": "Filtering, sorting, recommendations and automatic rental selection use Vast reliability, not community setup results. Enrichment never reorders offers.",
   "feedback.21a1079a77374eb5": "Some community data is unavailable. Vast values and Rent remain usable.",
-  "feedback.eefae8a75e3f6c88": "Retry feedback"
+  "feedback.eefae8a75e3f6c88": "Retry feedback",
+  "generated.2ec3eb563477a32a": "クラウドストレージ",
+  "generated.fb3a504381de3b14": "共有ストレージの概要",
+  "generated.9e83165e2700b8bc": "共有ストレージの使用方法"
 }

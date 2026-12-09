@@ -707,11 +707,17 @@ export async function saveStaticProviderCredentials(
   });
 }
 
+export async function checkSharedStorageBucketAccess(profileId: string): Promise<string | null> {
+  return invokeSafe<string | null>("check_shared_storage_bucket_access", { profileId });
+}
+
 export async function testSharedStorageConnection(
   profileId: string,
+  prepareDestination = false,
 ): Promise<SharedStorageTestResult> {
   return invokeSafe<SharedStorageTestResult>("test_shared_storage_connection", {
     profileId,
+    prepareDestination,
   });
 }
 
@@ -815,10 +821,11 @@ export async function prepareInstanceStorageHelper(instanceId: number): Promise<
 export async function syncInstanceFromSharedStorageSelected(
   instanceId: number,
   selectedPaths: string[],
+  persistAnalytics = false,
 ): Promise<string> {
   return invokeSafe<string>("sync_instance_from_shared_storage_selected", {
     instanceId,
-    payload: { selectedPaths },
+    payload: { selectedPaths, persistAnalytics },
   });
 }
 
@@ -890,10 +897,11 @@ export async function cancelSharedStorageOperation(
 export async function saveInstanceToSharedStorageSelected(
   instanceId: number,
   selectedPaths: string[],
+  persistAnalytics = false,
 ): Promise<string> {
   return invokeSafe<string>("save_instance_to_shared_storage_selected", {
     instanceId,
-    payload: { selectedPaths },
+    payload: { selectedPaths, persistAnalytics },
   });
 }
 
