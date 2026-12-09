@@ -127,7 +127,7 @@ impl RemoteExec {
         }
     }
 
-    fn connection(&self) -> AppResult<Connection> {
+    pub(crate) fn connection(&self) -> AppResult<Connection> {
         let key = super::ssh_keys::ios::load_private_key(Path::new(&self.private_key_path))?;
         let known_hosts = Path::new(&self.private_key_path)
             .parent()

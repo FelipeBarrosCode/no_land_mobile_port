@@ -7,6 +7,12 @@ pub mod connection_manager;
 pub mod desktop_password;
 pub mod diagnostics;
 pub mod display_profile;
+#[cfg(target_os = "ios")]
+pub(crate) mod docker_pairing;
+#[cfg(target_os = "ios")]
+pub(crate) mod docker_play;
+#[cfg(target_os = "ios")]
+pub(crate) mod docker_stream_transport;
 pub mod feedback;
 pub mod health_check;
 pub mod instance_lifecycle;

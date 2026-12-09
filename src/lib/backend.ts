@@ -153,16 +153,16 @@ export async function stopProvisioningAfterCurrentStage(): Promise<void> {
 
 export async function resumeProvisioningExistingInstance(
   instanceId: number,
+  docker = false,
 ): Promise<string> {
-  return invokeSafe<string>("resume_provisioning_existing_instance", {
-    instanceId,
-  });
+  return invokeSafe<string>("resume_provisioning_existing_instance", { instanceId, docker });
 }
 
 export async function startPlayExistingInstance(
   instanceId: number,
+  docker = false,
 ): Promise<string> {
-  return invokeSafe<string>("start_play_existing_instance", { instanceId });
+  return invokeSafe<string>("start_play_existing_instance", { instanceId, docker });
 }
 
 export interface RemoteTerminalSession {
