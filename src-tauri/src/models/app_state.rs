@@ -1064,7 +1064,7 @@ pub struct SharedStorageBackupSelectionRequest {
     pub persist_analytics: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct SharedStorageCredentialState {
     #[serde(default)]
@@ -1078,7 +1078,7 @@ pub struct SharedStorageCredentialState {
     pub repository_key_hex: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SharedStorageProfileSecret {
     pub credentials: crate::models::application_bundle::StorageCredential,
@@ -1087,7 +1087,7 @@ pub struct SharedStorageProfileSecret {
     pub repository_key_hex: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SharedStorageOAuthSessionSecret {
     pub credentials: crate::models::application_bundle::StorageCredential,

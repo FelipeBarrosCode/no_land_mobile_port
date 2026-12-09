@@ -578,8 +578,9 @@ pub(crate) async fn call_agent_browse(
 async fn browse_helper_available(remote: &RemoteExec) -> AppResult<bool> {
     let script =
         "import json,shutil; print(json.dumps({'available':shutil.which('rclone') is not None}))";
-    let output = run_rpc_transport(
-        rpc_ssh_command(remote, &format!("python3 -c {}", shell_escape(script)))?,
+    let output = rpc_transport(
+        remote,
+        &format!("python3 -c {}", shell_escape(script)),
         RpcInput(Vec::new()),
         Duration::from_secs(15),
     )
@@ -643,12 +644,7 @@ async fn call_agent_raw_unlocked(
         timeout = socket_timeout.as_secs(),
         sock = AGENT_SOCKET,
     );
-    let output = run_rpc_transport(
-        rpc_ssh_command(remote, &cmd)?,
-        request_bytes,
-        transport_timeout,
-    )
-    .await?;
+    let output = rpc_transport(remote, &cmd, request_bytes, transport_timeout).await?;
     parse_rpc_response(&output, &request_id.to_string(), method)
 }
 
@@ -673,9 +669,43 @@ fn rpc_deadlines(method: &str) -> (Duration, Duration) {
     )
 }
 
+#[cfg(target_os = "ios")]
+async fn rpc_transport(
+    remote: &RemoteExec,
+    command: &str,
+    mut input: RpcInput,
+    timeout: Duration,
+) -> AppResult<Vec<u8>> {
+    let output = remote
+        .ssh_bounded(
+            command,
+            std::mem::take(&mut input.0),
+            timeout,
+            MAX_RPC_BYTES,
+        )
+        .await?;
+    if output.status_code != 0 {
+        return Err(AppError::Command(
+            "state-agent RPC SSH transport failed".into(),
+        ));
+    }
+    Ok(output.stdout.into_bytes())
+}
+
+#[cfg(not(target_os = "ios"))]
+async fn rpc_transport(
+    remote: &RemoteExec,
+    command: &str,
+    input: RpcInput,
+    timeout: Duration,
+) -> AppResult<Vec<u8>> {
+    run_rpc_transport(rpc_ssh_command(remote, command)?, input, timeout).await
+}
+
 // Keep the child owned by this future, including while writing stdin. Dropping
 // a poll/admission future kills its SSH process rather than detaching a blocking
 // task. Request bodies and transport output are never logged or put in argv.
+#[cfg(not(target_os = "ios"))]
 fn rpc_ssh_command(remote: &RemoteExec, command: &str) -> AppResult<tokio::process::Command> {
     use crate::services::os_detection::OsDetection;
     use crate::utils::{
@@ -737,6 +767,7 @@ impl Drop for RpcInput {
     }
 }
 
+#[cfg(not(target_os = "ios"))]
 async fn read_rpc_output(
     reader: impl tokio::io::AsyncRead + Unpin,
     limit: usize,
@@ -755,6 +786,7 @@ async fn read_rpc_output(
     Ok(bytes)
 }
 
+#[cfg(not(target_os = "ios"))]
 async fn run_rpc_transport(
     mut command: tokio::process::Command,
     input: RpcInput,
@@ -863,7 +895,7 @@ mod tests {
             ssh_port: 2222,
             ssh_user: "fixture".into(),
             private_key_path: "/fixture/not-read".into(),
-            ssh_password: None,
+            ssh_password: String::new(),
         }
     }
 
@@ -975,7 +1007,7 @@ mod tests {
             .is_err());
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "ios")))]
     #[tokio::test]
     async fn stdin_transport_owns_and_times_out_its_child() {
         use std::time::Duration;
