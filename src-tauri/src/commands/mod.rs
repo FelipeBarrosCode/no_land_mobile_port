@@ -2332,7 +2332,13 @@ pub async fn resume_provisioning_existing_instance(
                 .into());
             }
             let connection = docker_play::connection(context.inner(), &snapshot, &instance)?;
-            docker_play::verify_container(&connection, instance.id).await?;
+            crate::services::docker_provisioning::provision(
+                context.inner(),
+                &snapshot,
+                &connection,
+                instance.id,
+            )
+            .await?;
             let (_, relay) = docker_play::prepare(
                 context.inner(),
                 moonlight.inner(),
@@ -3024,7 +3030,10 @@ pub async fn get_rented_instances(
                         state.moonlight_preferences.showperfoverlay != 0,
                     ),
                 execution_backend: instance.execution_backend(),
-                docker_test_enabled: cfg!(all(debug_assertions, target_os = "ios")),
+                #[cfg(target_os = "ios")]
+                docker_test_enabled: crate::services::docker_play::enabled(),
+                #[cfg(not(target_os = "ios"))]
+                docker_test_enabled: false,
                 instance_id: instance.id,
                 provider_instance_id: instance.id.to_string(),
                 machine_id: instance
